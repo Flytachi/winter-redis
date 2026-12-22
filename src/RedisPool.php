@@ -97,8 +97,13 @@ final class RedisPool
             /** @var RedisConfigInterface $config */
             $config = new $configClass();
             $config->setUp();
-            self::$configs[$key] = $config;
-            self::logger()->debug("config registered: {$configClass} {$config->getDsn()}");
+            // setUp() may yield (it reads the environment, a file): another coroutine may
+            // have registered the config meanwhile, and that one stays — every caller
+            // must share one config object.
+            if (!isset(self::$configs[$key])) {
+                self::$configs[$key] = $config;
+                self::logger()->debug("config registered: {$configClass} {$config->getDsn()}");
+            }
         }
 
         return self::$configs[$key];
@@ -504,16 +509,33 @@ final class RedisPool
     private static function pool(string $configClass): ConnectionPool
     {
         $key = self::key($configClass);
-        if (!isset(self::$pools[$key])) {
-            $policy = self::policy($configClass);
-            self::$pools[$key] = new ConnectionPool(
-                new RedisConnectionFactory($configClass, self::logger()),
-                $policy,
-            );
-            self::logger()->debug("pool created: {$configClass} maxConnections={$policy->maximumPoolSize}");
+        if (isset(self::$pools[$key])) {
+            return self::$pools[$key];
         }
 
-        return self::$pools[$key];
+        // Whatever may yield comes before the pool is registered, never between the check
+        // and the registration. policy() builds the config on first use, and its log
+        // record may yield (a file write under Swoole's hooks waits on an AIO thread):
+        // while one coroutine waited the others found no pool either, each built its own,
+        // and the ones that lost stayed unreachable with their housekeeping timers —
+        // shutdown() could not clear them, so a stopping worker hung until Swoole killed
+        // it at max_wait_time.
+        $policy = self::policy($configClass);
+
+        // Another coroutine may have registered it while this one waited. A pool that
+        // loses the race is only an object: it opens nothing and arms no timer before its
+        // first borrow.
+        if (isset(self::$pools[$key])) {
+            return self::$pools[$key];
+        }
+        $pool = new ConnectionPool(
+            new RedisConnectionFactory($configClass, self::logger()),
+            $policy,
+        );
+        self::$pools[$key] = $pool;
+        self::logger()->debug("pool created: {$configClass} maxConnections={$policy->maximumPoolSize}");
+
+        return $pool;
     }
 
     /**

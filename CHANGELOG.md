@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-22
+
+### Fixed
+
+- **A worker stopped after concurrent first commands no longer hangs until it is killed
+  (`worker exit timeout, forced termination`).** The first commands of a worker found no
+  pool together, and while one built the config — its log record, a file write under
+  Swoole's hooks, yields — the others built pools of their own; only the last stayed
+  registered. The rest kept their housekeeping timers, which `shutdown()` could not clear,
+  so a stopping worker waited out `max_wait_time` and was force-killed. Everything that
+  may yield now happens before the pool is registered, and a coroutine that loses the race
+  takes the pool already there; a config is registered once the same way.
+
 ## [1.2.0] — 2026-11-21
 
 ### Added
@@ -165,7 +178,9 @@ ecosystem asks for it, adding it later is a minor release while removing it woul
 major one. The code is kept as a recipe in
 [`docs/recipes/psr-16-adapter.md`](docs/recipes/psr-16-adapter.md).
 
-[Unreleased]: https://github.com/flytachi/winter-redis/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/flytachi/winter-redis/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/flytachi/winter-redis/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/flytachi/winter-redis/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/flytachi/winter-redis/releases/tag/v1.1.0
 [1.0.4]: https://github.com/flytachi/winter-redis/releases/tag/v1.0.4
 [1.0.3]: https://github.com/flytachi/winter-redis/releases/tag/v1.0.3
